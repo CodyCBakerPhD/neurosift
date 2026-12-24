@@ -21,6 +21,13 @@ type TrialAlignedSeriesWidgetProps = {
   perGroupStats?: boolean;
 };
 
+type GroupedPlot = {
+  times: number[];
+  values: number[];
+  color: string;
+  group: any;
+};
+
 type AverageCurve = {
   color: string;
   times: number[];
@@ -87,16 +94,12 @@ const TrialAlignedSeriesWidget: FunctionComponent<
   yAxisLabel = "ROI",
   perGroupStats = false,
 }) => {
-  const plots: {
-    times: number[];
-    values: number[];
-    color: string;
-  }[] = useMemo(() => {
+  const plots: GroupedPlot[] = useMemo(() => {
     const colorsByGroup: { [key: number | string]: string } = {};
     for (const g of groups) {
       colorsByGroup[g.group] = g.color;
     }
-    const ret: { times: number[]; values: number[]; color: string }[] = [];
+    const ret: GroupedPlot[] = [];
     for (let j = 0; j < trials.length; j++) {
       const groupColor = colorsByGroup[trials[j].group];
       if (!groupColor) continue;
@@ -104,6 +107,7 @@ const TrialAlignedSeriesWidget: FunctionComponent<
         times: trials[j].times,
         values: trials[j].roiValues || [],
         color: groupColor,
+        group: trials[j].group,
       });
     }
     return ret;
@@ -120,17 +124,18 @@ const TrialAlignedSeriesWidget: FunctionComponent<
       const { values, stds } = computeMeanStd(plots, times);
       return [{ color: "black", times, values, stds }];
     }
-    // Group the traces by color (each group has a distinct color).
-    const byColor = new Map<string, { times: number[]; values: number[] }[]>();
+    // Collect the traces by group, not by color: the palette repeats when there
+    // are more groups than colors.
+    const byGroup = new Map<any, GroupedPlot[]>();
     for (const p of plots) {
-      const arr = byColor.get(p.color);
+      const arr = byGroup.get(p.group);
       if (arr) arr.push(p);
-      else byColor.set(p.color, [p]);
+      else byGroup.set(p.group, [p]);
     }
     const curves: AverageCurve[] = [];
-    for (const [color, groupPlots] of byColor.entries()) {
+    for (const groupPlots of byGroup.values()) {
       const { values, stds } = computeMeanStd(groupPlots, times);
-      curves.push({ color, times, values, stds });
+      curves.push({ color: groupPlots[0].color, times, values, stds });
     }
     return curves;
   }, [plots, windowRange, perGroupStats]);
