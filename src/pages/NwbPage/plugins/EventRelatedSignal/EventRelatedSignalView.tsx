@@ -22,6 +22,7 @@ import {
   loadEventRelatedSnippets,
   plottedRowIndexes,
 } from "./loadEventRelatedSnippets";
+import { sortGroupValues } from "./sortGroupValues";
 
 type Props = {
   nwbUrl: string;
@@ -355,12 +356,33 @@ const EventRelatedSignalInner: FunctionComponent<InnerProps> = ({
       (o) => o.variableName === groupByVariable,
     );
     const cats = opt
-      ? [...opt.categories].sort()
+      ? opt.categories
       : groupByValues
-        ? [...new Set(groupByValues)].sort()
+        ? [...new Set(groupByValues)]
         : [];
-    return cats.map((c, i) => ({ group: c, color: colorForGroupIndex(i) }));
+    return sortGroupValues(cats).map((c, i) => ({
+      group: c,
+      color: colorForGroupIndex(i),
+    }));
   }, [groupByVariable, categoricalOptions, groupByValues]);
+
+  // Groups the user has hidden by clicking their legend entry. A value that the
+  // column does not have, which an old link can carry, matches no group and so
+  // hides nothing.
+  const [hiddenGroups, setHiddenGroups] = useState<string[]>(() =>
+    readHashParams().getAll("ta_hide"),
+  );
+  const toggleGroup = (group: string) =>
+    setHiddenGroups((prev) =>
+      prev.includes(group) ? prev.filter((g) => g !== group) : [...prev, group],
+    );
+  // The hidden values belong to one column, so choosing another one clears
+  // them. An effect on groupByVariable would also run on the first render and
+  // clear the ones restored from a link.
+  const handleSetGroupByVariable = (variable: string) => {
+    setGroupByVariable(variable);
+    setHiddenGroups([]);
+  };
 
   // Alignment times for each selected align-to column, so the legend can count
   // the rows that are actually plotted rather than every row of the table.
@@ -451,6 +473,9 @@ const EventRelatedSignalInner: FunctionComponent<InnerProps> = ({
       groupDisplay,
       !(groupByVariable !== "" && groupDisplay === "split"),
     );
+    // One entry per hidden group, because a group's value can contain a comma.
+    p.delete("ta_hide");
+    if (groupByVariable) hiddenGroups.forEach((g) => p.append("ta_hide", g));
     const newHash = "#" + p.toString();
     if (window.location.hash !== newHash) {
       window.history.replaceState(null, "", newHash);
@@ -462,6 +487,7 @@ const EventRelatedSignalInner: FunctionComponent<InnerProps> = ({
     committed,
     groupByVariable,
     groupDisplay,
+    hiddenGroups,
   ]);
 
   // The list shown in the series dropdown (prepend the selected series if it is
@@ -583,7 +609,7 @@ const EventRelatedSignalInner: FunctionComponent<InnerProps> = ({
               <div style={{ marginTop: 10 }}>
                 <GroupBySelectionComponent
                   groupByVariable={groupByVariable}
-                  setGroupByVariable={setGroupByVariable}
+                  setGroupByVariable={handleSetGroupByVariable}
                   nwbUrl={nwbUrl}
                   path={intervalsPath}
                   label="Group intervals by:"
@@ -698,25 +724,44 @@ const EventRelatedSignalInner: FunctionComponent<InnerProps> = ({
             }}
           >
             <span style={{ fontWeight: "bold" }}>{groupByVariable}:</span>
-            {groups!.map((g) => (
-              <span
-                key={g.group}
-                style={{ display: "flex", alignItems: "center", gap: 4 }}
-              >
-                <span
+            {groups!.map((g) => {
+              const hidden = hiddenGroups.includes(g.group);
+              return (
+                <button
+                  key={g.group}
+                  type="button"
+                  aria-pressed={!hidden}
+                  title={`${hidden ? "Show" : "Hide"} ${g.group}`}
+                  onClick={() => toggleGroup(g.group)}
                   style={{
-                    width: 14,
-                    height: 14,
-                    background: g.color,
-                    display: "inline-block",
+                    display: "flex",
+                    alignItems: "center",
+                    gap: 4,
+                    padding: 0,
+                    border: "none",
+                    borderRadius: 2,
+                    background: "none",
+                    font: "inherit",
+                    color: hidden ? "#6b7280" : "inherit",
+                    textDecoration: hidden ? "line-through" : "none",
                   }}
-                />
-                <span>
-                  {g.group}
-                  {groupCounts ? ` (${groupCounts[g.group] ?? 0})` : ""}
-                </span>
-              </span>
-            ))}
+                >
+                  <span
+                    style={{
+                      width: 14,
+                      height: 14,
+                      background: g.color,
+                      opacity: hidden ? 0.3 : 1,
+                      display: "inline-block",
+                    }}
+                  />
+                  <span>
+                    {g.group}
+                    {groupCounts ? ` (${groupCounts[g.group] ?? 0})` : ""}
+                  </span>
+                </button>
+              );
+            })}
           </div>
         )}
         {clientError ? (
@@ -769,6 +814,7 @@ const EventRelatedSignalInner: FunctionComponent<InnerProps> = ({
                     stdMultiple={effectiveStdMultiple}
                     groupByValues={groupByValues}
                     groups={groups}
+                    hiddenGroups={hiddenGroups}
                     split={split}
                     yAxisLabel={`ch ${ch}`}
                   />
@@ -867,6 +913,7 @@ type AlignBlockProps = {
   stdMultiple: number;
   groupByValues: string[] | undefined;
   groups: Group[] | undefined;
+  hiddenGroups: string[];
   split: boolean;
   yAxisLabel: string;
 };
@@ -889,6 +936,7 @@ const AlignBlock: FunctionComponent<AlignBlockProps> = ({
   stdMultiple,
   groupByValues,
   groups,
+  hiddenGroups,
   split,
   yAxisLabel,
 }) => {
@@ -970,14 +1018,28 @@ const AlignBlock: FunctionComponent<AlignBlockProps> = ({
     }));
   }, [rawTrials, grouping, groupByValues]);
 
+  // The groups and trials left once the hidden groups are dropped. Dropping the
+  // trials too keeps them out of the title's count and the value axis's range.
+  const visibleGroups = useMemo(
+    () => groups?.filter((g) => !hiddenGroups.includes(g.group)),
+    [groups, hiddenGroups],
+  );
+  const visibleTrials = useMemo(
+    () =>
+      grouping && allTrials
+        ? allTrials.filter((t) => !hiddenGroups.includes(String(t.group)))
+        : allTrials,
+    [allTrials, grouping, hiddenGroups],
+  );
+
   // Actual number of intervals plotted (rows with a valid alignment time,
   // capped at maxIntervals) out of the table's total rows, naming the missing
   // alignment times when there are any: a column that is NaN for a whole
   // condition (e.g. `reward_start_time` on unrewarded trials) is why that
   // condition can come out empty.
-  const countLabel = allTrials
-    ? ` (${allTrials.length}${
-        numAlignTimes !== null && allTrials.length < numAlignTimes
+  const countLabel = visibleTrials
+    ? ` (${visibleTrials.length}${
+        numAlignTimes !== null && visibleTrials.length < numAlignTimes
           ? ` of ${numAlignTimes}`
           : ""
       } intervals${
@@ -991,37 +1053,39 @@ const AlignBlock: FunctionComponent<AlignBlockProps> = ({
   // re-renders (e.g. while the user edits an unrelated live control). Without
   // this, new trials/groups arrays each render would invalidate the widget's
   // interpolation memos and re-run the expensive mean/std computation.
-  const cells = useMemo(() => {
-    if (!allTrials) return null;
-    if (split && grouping) {
-      return groups!.map((g) => {
-        const trials = allTrials.filter((t) => t.group === g.group);
-        return {
-          key: String(g.group),
-          title: `${alignToVariable} · ${g.group} (${trials.length})`,
-          trials,
-          widgetGroups: [g] as Group[],
-          // Draw the mean/band in the group's color so a group looks the same
-          // in split as in overlay.
-          perGroupStats: true,
-        };
-      });
-    }
-    return [
-      {
-        key: "_all",
-        title: alignToVariable + countLabel,
-        trials: allTrials,
-        widgetGroups: (grouping
-          ? groups!
-          : [{ group: 0, color: seriesColor }]) as (
-          | Group
-          | { group: number; color: string }
-        )[],
-        perGroupStats: grouping,
-      },
-    ];
-  }, [allTrials, split, grouping, groups, alignToVariable, countLabel]);
+  const overlayCell = useMemo(() => {
+    if (!visibleTrials) return null;
+    return {
+      key: "_all",
+      title: alignToVariable + countLabel,
+      trials: visibleTrials,
+      widgetGroups: (grouping
+        ? visibleGroups!
+        : [{ group: 0, color: seriesColor }]) as (
+        | Group
+        | { group: number; color: string }
+      )[],
+      perGroupStats: grouping,
+    };
+  }, [visibleTrials, visibleGroups, grouping, alignToVariable, countLabel]);
+
+  // Built for every group, hidden or not, so that hiding one leaves the arrays
+  // of the others alone.
+  const splitCells = useMemo(() => {
+    if (!allTrials || !split || !grouping) return null;
+    return groups!.map((g) => {
+      const trials = allTrials.filter((t) => t.group === g.group);
+      return {
+        key: String(g.group),
+        title: `${alignToVariable} · ${g.group} (${trials.length})`,
+        trials,
+        widgetGroups: [g] as Group[],
+        // Draw the mean/band in the group's color so a group looks the same
+        // in split as in overlay.
+        perGroupStats: true,
+      };
+    });
+  }, [allTrials, split, grouping, groups, alignToVariable]);
 
   const statusBox = (color: string, text: string) => (
     <div
@@ -1039,13 +1103,22 @@ const AlignBlock: FunctionComponent<AlignBlockProps> = ({
   );
 
   if (error) return statusBox("#e74c3c", `Error: ${error}`);
-  if (!allTrials || !cells)
+  if (!allTrials || !overlayCell)
     return statusBox(
       "#555",
       `Loading snippets... ${progress.loaded}${progress.total ? ` / ${progress.total}` : ""}`,
     );
   if (allTrials.length === 0)
     return statusBox("#555", "No intervals to display.");
+  if (grouping && visibleGroups!.length === 0)
+    return statusBox(
+      "#555",
+      "All groups are hidden. Click a legend entry to show it.",
+    );
+
+  const cells = splitCells
+    ? splitCells.filter((cell) => !hiddenGroups.includes(cell.key))
+    : [overlayCell];
 
   return (
     <div style={{ display: "flex", gap, flex: "0 0 auto" }}>
