@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 // An in-memory stand-in for the HDF5 interface: each dataset is a flat
 // row-major array with a shape and attributes, and slices return the
@@ -241,5 +241,282 @@ describe("ChunkedTimeseriesClient with an irregular series", () => {
     );
     const { timestamps } = await client.getDataForTimeRange(0.5, 1.995, 0, 1);
     expect(timestamps).toEqual([0.98, 1.0, 1.01, 1.99]);
+  });
+});
+
+// A series with explicit timestamps; row i of channel c holds 1000 * c + i, so
+// every value tells which stored row it was read from.
+const setupTimestamps = (
+  times: number[],
+  {
+    numChannels = 1,
+    attrs = {},
+  }: { numChannels?: number; attrs?: { [key: string]: unknown } } = {},
+) => {
+  reset();
+  const values: number[] = [];
+  for (let i = 0; i < times.length; i++) {
+    for (let c = 0; c < numChannels; c++) values.push(1000 * c + i);
+  }
+  datasets["/acq/t/data"] = {
+    // A single channel is stored as a 1D dataset
+    shape: numChannels === 1 ? [times.length] : [times.length, numChannels],
+    attrs,
+    values,
+  };
+  datasets["/acq/t/timestamps"] = {
+    shape: [times.length],
+    attrs: {},
+    values: times,
+  };
+};
+
+const times = (n: number, start: number, step: number) =>
+  Array.from({ length: n }, (_, i) => start + i * step);
+
+const dataSlices = () =>
+  dataRequests
+    .filter((r) => r.path.endsWith("/data"))
+    .map((r) => r.slice!.map((s) => [...s]));
+
+describe("ChunkedTimeseriesClient with a minimum number of samples per chunk", () => {
+  const options = { chunkSizeSec: 1, minSamplesPerChunk: 1000 };
+
+  it("loads the first window of a very slow series in a few requests", async () => {
+    // One sample every 5 minutes: at 1 s per chunk this window has 450,000
+    setupTimestamps(times(3637, 0, 300));
+    const client = await ChunkedTimeseriesClient.create(
+      "u",
+      group("/acq/t"),
+      options,
+    );
+    expect(client.chunkSizeSec).toBe(300000);
+    const { timestamps, data } = await client.getDataForTimeRange(
+      0,
+      1500 / client.samplingFrequency,
+      0,
+      1,
+    );
+    expect(timestamps).toEqual(times(1500, 0, 300));
+    expect(data[0]).toEqual(times(1500, 0, 1));
+    expect(dataSlices()).toHaveLength(2);
+  });
+
+  it("also applies to a slow series with a starting time and a rate", async () => {
+    setupRegular(1, 5000);
+    datasets["/acq/ts/starting_time"].attrs.rate = 0.3;
+    const client = await ChunkedTimeseriesClient.create(
+      "u",
+      group("/acq/ts"),
+      options,
+    );
+    // 1000 samples take 3333.3 s
+    expect(client.chunkSizeSec).toBe(3334);
+  });
+
+  it.each([1000, 30000])("keeps 1 s chunks at %i Hz", async (rate) => {
+    setupRegular(1, 100);
+    datasets["/acq/ts/starting_time"].attrs.rate = rate;
+    const client = await ChunkedTimeseriesClient.create(
+      "u",
+      group("/acq/ts"),
+      options,
+    );
+    expect(client.chunkSizeSec).toBe(1);
+  });
+
+  it("keeps 1 s chunks when the rate estimated for a 1 kHz series is slightly low", async () => {
+    setupTimestamps(times(2000, 5000, 0.001));
+    const client = await ChunkedTimeseriesClient.create(
+      "u",
+      group("/acq/t"),
+      options,
+    );
+    expect(client.samplingFrequency).not.toBe(1000);
+    expect(client.samplingFrequency).toBeCloseTo(1000, 3);
+    expect(client.chunkSizeSec).toBe(1);
+  });
+
+  it("keeps the given chunk length when no minimum is given", async () => {
+    setupTimestamps(times(10, 0, 300));
+    const client = await ChunkedTimeseriesClient.create("u", group("/acq/t"), {
+      chunkSizeSec: 7,
+    });
+    expect(client.chunkSizeSec).toBe(7);
+  });
+});
+
+describe("ChunkedTimeseriesClient with timestamps out of order", () => {
+  let warn: ReturnType<typeof vi.spyOn>;
+  beforeEach(() => {
+    warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+  });
+  afterEach(() => warn.mockRestore());
+
+  const create = () =>
+    ChunkedTimeseriesClient.create("u", group("/acq/t"), {
+      chunkSizeSec: 1,
+      minSamplesPerChunk: 1000,
+    });
+
+  // The timestamps of /acquisition/GlucoseLevel in asset
+  // ae818a60-a1ee-4189-86cf-1e88b3ffd2df of dandiset 000233: recordings stored
+  // out of time order, each ending with one sample after a gap.
+  const recordings = [
+    ...[...times(660, 0, 300), 253140],
+    ...[...times(665, -854040, 300), -624180],
+    ...[...times(685, 254280, 300), 496080],
+    ...[...times(1623, -618840, 300), -97260],
+  ];
+  const storedRows = (start: number, end: number) =>
+    times(end - start, start, 1);
+  const rowsInTimeOrder = [
+    ...storedRows(661, 1327),
+    ...storedRows(2013, 3637),
+    ...storedRows(0, 661),
+    ...storedRows(1327, 2013),
+  ];
+
+  it("returns the samples of every channel sorted by time", async () => {
+    setupTimestamps(recordings, {
+      numChannels: 2,
+      attrs: { conversion: 2, offset: 1 },
+    });
+    const client = await create();
+    expect(client.numSamples).toBe(3637);
+    expect(client.startTime).toBe(-854040);
+    expect(client.endTime).toBe(496080);
+    expect(client.duration).toBe(1350120);
+    expect(client.samplingFrequency).toBe(1 / 300);
+    expect(warn).toHaveBeenCalledTimes(1);
+    expect(warn.mock.calls[0][0]).toContain(
+      "The timestamps of /acq/t are not in ascending order",
+    );
+
+    dataRequests.length = 0;
+    const { timestamps, data } = await client.getDataForTimeRange(
+      -854040,
+      496081,
+      0,
+      2,
+    );
+    expect(timestamps).toEqual([...recordings].sort((a, b) => a - b));
+    expect(data[0]).toEqual(rowsInTimeOrder.map((row) => 2 * row + 1));
+    expect(data[1]).toEqual(rowsInTimeOrder.map((row) => 2 * (1000 + row) + 1));
+    // One request per chunk of 300,000 s
+    expect(dataRequests).toHaveLength(5);
+  });
+
+  it("returns part of the range, across the end of a recording", async () => {
+    setupTimestamps(recordings);
+    const client = await create();
+    const { timestamps, data } = await client.getDataForTimeRange(
+      -624200,
+      -618000,
+      0,
+      1,
+    );
+    expect(timestamps).toEqual([-624180, -618840, -618540, -618240]);
+    expect(data).toEqual([[1326, 2013, 2014, 2015]]);
+  });
+
+  it("reads only the channels asked for", async () => {
+    setupTimestamps([5, 6, 1, 2], { numChannels: 10 });
+    const client = await create();
+    const { timestamps, data } = await client.getDataForTimeRange(0, 7, 8, 10);
+    expect(timestamps).toEqual([1, 2, 5, 6]);
+    expect(data).toEqual([
+      [8002, 8003, 8000, 8001],
+      [9002, 9003, 9000, 9001],
+    ]);
+    expect(dataSlices()).toEqual([
+      [
+        [0, 4],
+        [8, 10],
+      ],
+    ]);
+  });
+
+  it("returns nothing for a range without samples", async () => {
+    setupTimestamps(recordings);
+    const client = await create();
+    for (const [t1, t2] of [
+      [200000, 250000], // a gap between two samples
+      [-900000, -854040], // before the first sample
+      [496081, 600000], // after the last one
+    ]) {
+      const { timestamps, data } = await client.getDataForTimeRange(
+        t1,
+        t2,
+        0,
+        1,
+      );
+      expect(timestamps).toEqual([]);
+      expect(data).toEqual([[]]);
+    }
+  });
+
+  it("keeps equal timestamps in their stored order", async () => {
+    setupTimestamps([4, 5, 5, 5, 6, 1, 2, 5]);
+    const client = await create();
+    const all = await client.getDataForTimeRange(0, 7, 0, 1);
+    expect(all.timestamps).toEqual([1, 2, 4, 5, 5, 5, 5, 6]);
+    expect(all.data).toEqual([[5, 6, 0, 1, 2, 3, 7, 4]]);
+    // A range that starts at the repeated time holds all of them
+    const part = await client.getDataForTimeRange(5, 6, 0, 1);
+    expect(part.data).toEqual([[1, 2, 3, 7]]);
+  });
+
+  it("leaves out samples with a NaN timestamp", async () => {
+    setupTimestamps([NaN, 5, 6, NaN, 1, 2, NaN]);
+    const client = await create();
+    expect(client.startTime).toBe(1);
+    expect(client.endTime).toBe(6);
+    const { timestamps, data } = await client.getDataForTimeRange(0, 7, 0, 1);
+    expect(timestamps).toEqual([1, 2, 5, 6]);
+    expect(data).toEqual([[4, 5, 1, 2]]);
+  });
+
+  it("sorts a series of two samples", async () => {
+    setupTimestamps([3, 1]);
+    const client = await create();
+    expect(client.startTime).toBe(1);
+    expect(client.endTime).toBe(3);
+    const { timestamps, data } = await client.getDataForTimeRange(1, 4, 0, 1);
+    expect(timestamps).toEqual([1, 3]);
+    expect(data).toEqual([[1, 0]]);
+  });
+
+  it.each([
+    ["ascending", [0, 1, 2, 3, 4]],
+    ["repeated", [0, 0.5, 0.5, 0.5, 2]],
+    ["partly NaN", [0, 1, NaN, 3, NaN]],
+    ["a single sample", [2]],
+  ])("reads a series in time order as it is stored: %s", async (_, t) => {
+    setupTimestamps(t);
+    const client = await create();
+    // The requests of IrregularTimeseriesTimestampsClient.initialize
+    expect(dataRequests).toEqual([
+      { path: "/acq/t/timestamps", slice: [[0, t.length]] },
+      { path: "/acq/t/timestamps", slice: [[0, t.length]] },
+    ]);
+    expect(client.startTime).toBe(t[0]);
+    expect(client.endTime).toBe(t.filter((x) => !isNaN(x)).pop());
+    const { timestamps } = await client.getDataForTimeRange(0, 5, 0, 1);
+    expect(timestamps).toEqual(t.filter((x) => !isNaN(x)));
+    expect(warn).not.toHaveBeenCalled();
+  });
+
+  it("leaves a series of more than 10,000 samples as it is stored", async () => {
+    setupTimestamps([...times(6000, 6000, 1), ...times(6000, 0, 1)]);
+    const client = await create();
+    expect(client.startTime).toBe(6000);
+    expect(client.endTime).toBe(5999);
+    // Opening it still takes no long read and few requests
+    expect(
+      dataRequests.map((r) => r.slice![0]).filter(([a, b]) => b - a > 10000),
+    ).toEqual([]);
+    await client.getDataForTimeRange(6000, 7500, 0, 1);
+    expect(dataSlices().length).toBeLessThanOrEqual(2);
   });
 });

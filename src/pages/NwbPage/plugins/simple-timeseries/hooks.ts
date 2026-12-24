@@ -21,6 +21,7 @@ export const useTimeseriesClient = (nwbUrl: string, path: string) => {
       try {
         const client = await ChunkedTimeseriesClient.create(nwbUrl, group, {
           chunkSizeSec: 1,
+          minSamplesPerChunk: 1000,
         });
         if (canceled) return;
         setTimeseriesClient(client);
@@ -142,14 +143,17 @@ export const useTimeseriesData = (
           bufferedVisibleStartTimeSec: undefined,
           bufferedVisibleEndTimeSec: undefined,
         };
-      const chunkSizeSec = timeseriesClient.chunkSizeSec;
-      const chunkGrid = 1;
+      // The y axis spans all loaded samples, so this range stays close to the
+      // visible one instead of following the chunk length: whole seconds, or
+      // about 10 samples for a series sampled more slowly than 10 Hz.
+      const gridSec = Math.max(
+        1,
+        Math.round(10 / timeseriesClient.samplingFrequency),
+      );
       const bufferedVisibleStartTimeSec =
-        Math.floor(visibleStartTimeSec / (chunkSizeSec * chunkGrid)) *
-        (chunkSizeSec * chunkGrid);
+        Math.floor(visibleStartTimeSec / gridSec) * gridSec;
       const bufferedVisibleEndTimeSec =
-        Math.ceil(visibleEndTimeSec / (chunkSizeSec * chunkGrid)) *
-        (chunkSizeSec * chunkGrid);
+        Math.ceil(visibleEndTimeSec / gridSec) * gridSec;
       return { bufferedVisibleStartTimeSec, bufferedVisibleEndTimeSec };
     }, [timeseriesClient, visibleStartTimeSec, visibleEndTimeSec]);
 

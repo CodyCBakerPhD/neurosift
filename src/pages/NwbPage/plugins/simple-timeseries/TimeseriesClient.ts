@@ -2,7 +2,71 @@ import { getHdf5DatasetData, Hdf5Dataset, Hdf5Group } from "@hdf5Interface";
 import {
   IrregularTimeseriesTimestampsClient,
   RegularTimeseriesTimestampsClient,
+  TimeseriesTimestampsClient,
 } from "@shared/TimeseriesTimestampsClient/TimeseriesTimestampsClient";
+
+// Whether the finite timestamps ascend. Equal and NaN ones do not count as out
+// of order.
+const isAscending = (timestamps: ArrayLike<number>): boolean => {
+  let previous = -Infinity;
+  for (let i = 0; i < timestamps.length; i++) {
+    const t = timestamps[i];
+    if (!isFinite(t)) continue;
+    if (t < previous) return false;
+    previous = t;
+  }
+  return true;
+};
+
+// Timestamps of a series that is not stored in time order, for example several
+// recordings written one after the other. Data index i means the i-th sample
+// in time, and rows[i] is the row that sample is stored in. Samples without a
+// finite timestamp have no place on the time axis and are left out.
+class SortedTimestampsClient implements TimeseriesTimestampsClient {
+  readonly rows: number[] = [];
+  private times: number[];
+
+  constructor(
+    timestamps: ArrayLike<number>,
+    readonly estimatedSamplingFrequency: number | undefined,
+  ) {
+    for (let i = 0; i < timestamps.length; i++) {
+      if (isFinite(timestamps[i])) this.rows.push(i);
+    }
+    // The sort is stable, so equal timestamps keep their stored order.
+    this.rows.sort((a, b) => timestamps[a] - timestamps[b]);
+    this.times = this.rows.map((row) => timestamps[row]);
+  }
+
+  get startTime(): number {
+    return this.times[0];
+  }
+
+  get endTime(): number {
+    return this.times[this.times.length - 1];
+  }
+
+  // Index of the first sample at or after the given time, or of the last
+  // sample when there is none. Unlike the nearest sample, this is never past
+  // the first of several samples with equal timestamps.
+  async getDataIndexForTime(time: number): Promise<number> {
+    let lower = 0;
+    let upper = this.times.length - 1;
+    while (lower < upper) {
+      const middle = Math.floor((lower + upper) / 2);
+      if (this.times[middle] < time) lower = middle + 1;
+      else upper = middle;
+    }
+    return lower;
+  }
+
+  async getTimestampsForDataIndices(
+    i1: number,
+    i2: number,
+  ): Promise<Float64Array> {
+    return Float64Array.from(this.times.slice(i1, i2));
+  }
+}
 
 class TimeseriesClient {
   private labels?: string[];
@@ -10,12 +74,12 @@ class TimeseriesClient {
   private constructor(
     private nwbUrl: string,
     private dataDataset: Hdf5Dataset,
-    private timestampsClient:
-      | IrregularTimeseriesTimestampsClient
-      | RegularTimeseriesTimestampsClient,
+    private timestampsClient: TimeseriesTimestampsClient,
     private startTimeValue: number,
     private endTimeValue: number,
     private samplingFrequencyValue: number,
+    // Stored row of each sample in time order; undefined when both agree
+    private sortedRows?: number[],
   ) {
     this.labels = dataDataset.attrs?.labels;
   }
@@ -29,10 +93,40 @@ class TimeseriesClient {
 
     const hasTimestamps = group.datasets.some((ds) => ds.name === "timestamps");
 
-    const timestampsClient = hasTimestamps
-      ? new IrregularTimeseriesTimestampsClient(nwbUrl, group.path)
-      : new RegularTimeseriesTimestampsClient(nwbUrl, group.path);
-    await timestampsClient.initialize();
+    let timestampsClient: TimeseriesTimestampsClient;
+    let sortedRows: number[] | undefined;
+    if (hasTimestamps) {
+      const storedClient = new IrregularTimeseriesTimestampsClient(
+        nwbUrl,
+        group.path,
+      );
+      await storedClient.initialize();
+      timestampsClient = storedClient;
+      // Sort only when the timestamps already read cover the whole series, so
+      // that no series needs a further request. A longer one is used as stored.
+      const timestamps = storedClient.initialTimestamps!;
+      if (
+        timestamps.length === dataDataset.shape[0] &&
+        !isAscending(timestamps)
+      ) {
+        console.warn(
+          `The timestamps of ${group.path} are not in ascending order; showing the samples sorted by time.`,
+        );
+        const sortedClient = new SortedTimestampsClient(
+          timestamps,
+          storedClient.estimatedSamplingFrequency,
+        );
+        timestampsClient = sortedClient;
+        sortedRows = sortedClient.rows;
+      }
+    } else {
+      const regularClient = new RegularTimeseriesTimestampsClient(
+        nwbUrl,
+        group.path,
+      );
+      await regularClient.initialize();
+      timestampsClient = regularClient;
+    }
 
     return new TimeseriesClient(
       nwbUrl,
@@ -41,6 +135,7 @@ class TimeseriesClient {
       timestampsClient.startTime!,
       timestampsClient.endTime!,
       timestampsClient.estimatedSamplingFrequency!,
+      sortedRows,
     );
   }
 
@@ -100,9 +195,14 @@ class TimeseriesClient {
       iStart,
       iEnd,
     );
+    // Samples that are neighbors in time may be stored far apart, so for a
+    // sorted series read the block of rows that holds all of them.
+    const rows = this.sortedRows?.slice(iStart, iEnd);
+    const rowStart = rows ? Math.min(...rows) : iStart;
+    const rowEnd = rows ? Math.max(...rows) + 1 : iEnd;
     const data = await getHdf5DatasetData(this.nwbUrl, this.dataDataset.path, {
       slice: [
-        [iStart, iEnd],
+        [rowStart, rowEnd],
         [channelStart, channelEnd],
       ],
     });
@@ -122,9 +222,10 @@ class TimeseriesClient {
     }
     // need to transpose the data
     for (let i = 0; i < iEnd - iStart; i++) {
+      const row = rows ? rows[i] - rowStart : i;
       for (let j = 0; j < channelEnd - channelStart; j++) {
         data2[j][i] =
-          data[i * (channelEnd - channelStart) + j] * conversion + offset;
+          data[row * (channelEnd - channelStart) + j] * conversion + offset;
       }
     }
     return {
@@ -215,8 +316,15 @@ export class ChunkedTimeseriesClient {
     group: Hdf5Group,
     {
       chunkSizeSec,
+      minSamplesPerChunk,
       chunkSizeNumChannels,
-    }: { chunkSizeSec?: number; chunkSizeNumChannels?: number },
+    }: {
+      chunkSizeSec?: number;
+      // Lengthen the chunks of a slowly sampled series, to whole seconds, so
+      // that each one holds about this many samples
+      minSamplesPerChunk?: number;
+      chunkSizeNumChannels?: number;
+    },
   ): Promise<ChunkedTimeseriesClient> {
     const client = await TimeseriesClient.create(nwbUrl, group);
     if (chunkSizeSec === undefined) {
@@ -230,6 +338,14 @@ export class ChunkedTimeseriesClient {
         (1000 * 1e5) / estSamplingFreq / numChannels,
       );
       chunkSizeSec = chunkSizeMsec / 1000;
+    }
+    if (minSamplesPerChunk !== undefined) {
+      // A rate estimated from timestamps can be slightly too low; the 0.01 s
+      // keeps that from adding a whole second.
+      chunkSizeSec = Math.max(
+        chunkSizeSec,
+        Math.ceil(minSamplesPerChunk / client.samplingFrequency - 0.01),
+      );
     }
     if (chunkSizeNumChannels === undefined) {
       chunkSizeNumChannels = 8;

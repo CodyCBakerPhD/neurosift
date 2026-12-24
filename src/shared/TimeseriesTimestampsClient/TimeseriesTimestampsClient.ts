@@ -16,6 +16,7 @@ export class IrregularTimeseriesTimestampsClient {
   #estimatedSamplingFrequency: number | undefined = undefined;
   #startTime: number | undefined = undefined;
   #endTime: number | undefined = undefined;
+  #initialTimestamps: DatasetDataType | undefined = undefined;
   #timestampFinder: TimestampFinder | undefined = undefined;
   constructor(
     private nwbUrl: string,
@@ -55,6 +56,7 @@ export class IrregularTimeseriesTimestampsClient {
       );
     this.#estimatedSamplingFrequency =
       getEstimatedSamplingFrequencyFromTimestamps(initialTimestamps);
+    this.#initialTimestamps = initialTimestamps;
     this.#startTime = initialTimestamps[0];
     // Sometimes the final timestamp is NaN (seen in a Frank Lab dataset,
     // dandiset 000059); walk back to the last finite one.
@@ -81,6 +83,10 @@ export class IrregularTimeseriesTimestampsClient {
   }
   get estimatedSamplingFrequency(): number | undefined {
     return this.#estimatedSamplingFrequency;
+  }
+  // The first timestamps in stored order (up to 10,000), read by initialize().
+  get initialTimestamps(): DatasetDataType | undefined {
+    return this.#initialTimestamps;
   }
   async getDataIndexForTime(time: number): Promise<number> {
     if (isNaN(time)) {
