@@ -14,8 +14,8 @@ const SANDBOX = "https://api.sandbox.dandiarchive.org";
 
 /**
  * Stubs fetch with an archive that holds these assets (asset ID to path). Like
- * the real one, its asset list returns every path that starts with `path`.
- * Returns the URLs that were requested.
+ * the real one, its asset list returns every path that starts with `path`, but
+ * the real one also ignores letter case. Returns the URLs that were requested.
  */
 const stubArchive = (assets: Record<string, string>) => {
   const requests: string[] = [];

@@ -2,7 +2,7 @@
 
 ## December 24, 2026
 
-- Videos on DANDI and EMBER now play when the NWB file points to them with a relative path that goes up a folder, such as `../beh/video.mp4`
+- Videos on DANDI and EMBER now play when the NWB file points to them with a relative path that goes up a folder, such as `../beh/video.mp4`. The video has to be at exactly that path, so a wrong `..`, an incomplete file name or different letter case no longer finds it.
 
 ## October 6, 2026
 
