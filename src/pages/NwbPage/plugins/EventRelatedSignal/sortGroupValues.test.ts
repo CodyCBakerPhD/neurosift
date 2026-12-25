@@ -66,8 +66,26 @@ describe("sortGroupValues", () => {
       "trial10",
     ]);
     expect(sortGroupValues(["True", "False"])).toEqual(["False", "True"]);
-    // One text value makes the whole column text.
     expect(sortGroupValues(["none", "10", "2"])).toEqual(["2", "10", "none"]);
+  });
+
+  it("sorts decimals by value in a column that also has text", () => {
+    expect(sortGroupValues(["None", "0.5", "0.25", "0.125"])).toEqual([
+      "0.125",
+      "0.25",
+      "0.5",
+      "None",
+    ]);
+    expect(sortGroupValues(["0.5 Hz", "0.25 Hz", "0.125 Hz"])).toEqual([
+      "0.125 Hz",
+      "0.25 Hz",
+      "0.5 Hz",
+    ]);
+    expect(sortGroupValues(["0 dB", "-5 dB", "-10 dB"])).toEqual([
+      "-10 dB",
+      "-5 dB",
+      "0 dB",
+    ]);
   });
 
   it("returns the values unchanged, in a new array", () => {

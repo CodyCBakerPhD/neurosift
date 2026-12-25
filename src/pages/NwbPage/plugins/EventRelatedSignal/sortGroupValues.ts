@@ -5,20 +5,18 @@ const naturalCollator = new Intl.Collator("en", { numeric: true });
 const isMissing = (value: string) =>
   value.trim() === "" || value.toLowerCase() === "nan";
 
-// Sort the values of a group-by column, which are held as strings, by what they
-// stand for: a column of numbers numerically, any other column in natural
-// order, and missing values last either way. Returns a new array.
+// Sort the values of a group-by column, which are held as strings: values that
+// start with a number first, by that number, then text in natural order, then
+// missing values. Returns a new array.
 export const sortGroupValues = (values: string[]): string[] => {
-  // The natural collator alone will not do for numbers: it compares the digits
-  // after the decimal point as a whole number, which puts 0.5 before 0.25.
-  const numeric = values.every((v) => isMissing(v) || !isNaN(Number(v)));
+  const rank = (v: string) => (isMissing(v) ? 2 : isNaN(parseFloat(v)) ? 1 : 0);
   return [...values].sort((a, b) => {
-    if (isMissing(a) !== isMissing(b)) return isMissing(a) ? 1 : -1;
-    if (numeric && !isMissing(a)) {
-      const x = Number(a);
-      const y = Number(b);
-      if (x !== y) return x < y ? -1 : 1;
-    }
+    if (rank(a) !== rank(b)) return rank(a) - rank(b);
+    // The natural collator alone will not do for numbers: it compares the digits
+    // after the decimal point as a whole number, which puts 0.5 before 0.25.
+    const x = parseFloat(a);
+    const y = parseFloat(b);
+    if (rank(a) === 0 && x !== y) return x < y ? -1 : 1;
     return naturalCollator.compare(a, b);
   });
 };
