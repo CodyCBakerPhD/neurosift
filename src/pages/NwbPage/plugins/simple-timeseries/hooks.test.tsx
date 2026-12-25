@@ -29,9 +29,13 @@ const groups: { [path: string]: object } = {
   "/a": { path: "/a", datasets: [], subgroups: [], attrs: {} },
   "/b": { path: "/b", datasets: [], subgroups: [], attrs: {} },
 };
-const creates: { path: string; d: ReturnType<typeof deferred<unknown>> }[] = [];
+const creates: {
+  path: string;
+  options: object;
+  d: ReturnType<typeof deferred<unknown>>;
+}[] = [];
 
-const makeClient = (path: string) => ({
+const makeClient = (path: string, overrides: object = {}) => ({
   path,
   startTime: 0,
   endTime: 100,
@@ -45,6 +49,7 @@ const makeClient = (path: string) => ({
     loads.push({ tStart, tEnd, d });
     return d.promise;
   },
+  ...overrides,
 });
 
 vi.mock("@hdf5Interface", () => ({
@@ -53,9 +58,9 @@ vi.mock("@hdf5Interface", () => ({
 
 vi.mock("./TimeseriesClient", () => ({
   ChunkedTimeseriesClient: {
-    create: (_url: string, group: { path: string }) => {
+    create: (_url: string, group: { path: string }, options: object) => {
       const d = deferred<unknown>();
-      creates.push({ path: group.path, d });
+      creates.push({ path: group.path, options, d });
       return d.promise;
     },
   },
@@ -156,6 +161,52 @@ describe("useTimeseriesData", () => {
     await flush();
     expect(result.current.data.error).toBeUndefined();
     expect(result.current.data.loadedTimestamps).toEqual([10]);
+  });
+
+  // The y axis spans every loaded sample, so the loaded range stays close to
+  // the visible one even when the chunks behind it are longer.
+  it.each([
+    {
+      name: "whole seconds of a 60 Hz series",
+      client: { samplingFrequency: 60, chunkSizeSec: 17 },
+      initial: { tStart: 0, tEnd: 25 },
+      visible: [20.2, 21.5],
+      zoomed: { tStart: 20, tEnd: 22 },
+    },
+    {
+      name: "about 10 samples around a series sampled every 5 minutes",
+      client: {
+        samplingFrequency: 1 / 300,
+        chunkSizeSec: 300000,
+        startTime: -854040,
+        endTime: 496080,
+        duration: 1350120,
+      },
+      initial: { tStart: -855000, tEnd: -402000 },
+      visible: [1000, 8000],
+      zoomed: { tStart: 0, tEnd: 9000 },
+    },
+  ])("loads $name", async ({ client, initial, visible, zoomed }) => {
+    const { result } = renderHook(
+      () => ({
+        data: useTimeseriesData("u", "/a"),
+        selection: useTimeseriesSelection(),
+      }),
+      { wrapper },
+    );
+    await flush();
+    // No fixed chunk length, which would freeze the page for slow series
+    expect(creates[0].options).toEqual({});
+    await act(async () => {
+      creates[0].d.resolve(makeClient("/a", client));
+    });
+    await waitFor(() => expect(loads.length).toBe(1));
+    expect(loads[0]).toMatchObject(initial);
+    await act(async () => {
+      result.current.selection.setVisibleTimeRange(visible[0], visible[1]);
+    });
+    await waitFor(() => expect(loads.length).toBe(2));
+    expect(loads[1]).toMatchObject(zoomed);
   });
 });
 

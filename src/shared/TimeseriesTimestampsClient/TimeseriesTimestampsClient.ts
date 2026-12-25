@@ -16,6 +16,7 @@ export class IrregularTimeseriesTimestampsClient {
   #estimatedSamplingFrequency: number | undefined = undefined;
   #startTime: number | undefined = undefined;
   #endTime: number | undefined = undefined;
+  #initialTimestamps: DatasetDataType | undefined = undefined;
   #timestampFinder: TimestampFinder | undefined = undefined;
   constructor(
     private nwbUrl: string,
@@ -55,6 +56,7 @@ export class IrregularTimeseriesTimestampsClient {
       );
     this.#estimatedSamplingFrequency =
       getEstimatedSamplingFrequencyFromTimestamps(initialTimestamps);
+    this.#initialTimestamps = initialTimestamps;
     this.#startTime = initialTimestamps[0];
     // Sometimes the final timestamp is NaN (seen in a Frank Lab dataset,
     // dandiset 000059); walk back to the last finite one.
@@ -81,6 +83,10 @@ export class IrregularTimeseriesTimestampsClient {
   }
   get estimatedSamplingFrequency(): number | undefined {
     return this.#estimatedSamplingFrequency;
+  }
+  // The first timestamps in stored order (up to 10,000), read by initialize().
+  get initialTimestamps(): DatasetDataType | undefined {
+    return this.#initialTimestamps;
   }
   async getDataIndexForTime(time: number): Promise<number> {
     if (isNaN(time)) {
@@ -198,11 +204,12 @@ const getEstimatedSamplingFrequencyFromTimestamps = (
   timestamps: DatasetDataType,
 ): number => {
   if (timestamps.length < 2) return 1;
-  // Only positive, finite gaps count: repeated or NaN timestamps would
-  // otherwise give an infinite or NaN rate.
+  // The size of each gap counts, so a series stored newest first gets its rate
+  // too. Zero and NaN gaps, from repeated or NaN timestamps, are left out: they
+  // would give an infinite or NaN rate.
   const deltas: number[] = [];
   for (let i = 1; i < timestamps.length; i++) {
-    const d = timestamps[i] - timestamps[i - 1];
+    const d = Math.abs(timestamps[i] - timestamps[i - 1]);
     if (d > 0 && isFinite(d)) deltas.push(d);
   }
   if (deltas.length === 0) return 1;

@@ -1,5 +1,10 @@
 # Changes
 
+## December 24, 2026
+
+- Slowly sampled TimeSeries, such as a glucose sensor read every 5 minutes, open promptly instead of freezing the page
+- TimeSeries whose timestamps are out of order (up to 10,000 samples) are shown sorted by time
+
 ## October 6, 2026
 
 - The DANDI-index job runner and index builders can get embeddings from another OpenAI-compatible provider that serves `text-embedding-3-large`, such as OpenRouter, by setting `OPENAI_BASE_URL` and `OPENAI_EMBEDDING_MODEL`. Defaults are unchanged.
