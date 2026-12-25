@@ -16,7 +16,7 @@ export type AlignedTrial = {
 // this alignment -- e.g. a `reward_start_time` column is NaN on every
 // unrewarded trial, so grouping by `rewarded` leaves the "0" group empty. The
 // legend counts and the snippet loader both go through this, so what is counted
-// is exactly what is drawn.
+// is exactly what is drawn when the group is shown.
 export const plottedRowIndexes = (
   alignTimes: ArrayLike<number>,
   maxIntervals: number,

@@ -1,5 +1,10 @@
 # Changes
 
+## December 24, 2026
+
+- Event Related Signal: the legend lists the groups by value (0, 1, 2, 10 instead of 0, 1, 10, 2), and clicking an entry hides that group in the plots. Hidden groups are kept in the link.
+- Event Related Signal: with more than 10 groups, groups that share a color no longer share one averaged mean.
+
 ## October 6, 2026
 
 - The DANDI-index job runner and index builders can get embeddings from another OpenAI-compatible provider that serves `text-embedding-3-large`, such as OpenRouter, by setting `OPENAI_BASE_URL` and `OPENAI_EMBEDDING_MODEL`. Defaults are unchanged.
