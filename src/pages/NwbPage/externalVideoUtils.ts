@@ -84,15 +84,28 @@ const resolveDandiDownloadRedirect = async (
   return watermarkRedirectTarget(downloadUrl, response.url);
 };
 
-const dirnamePosix = (path: string) => {
-  const parts = path.split("/");
-  parts.pop();
-  return parts.join("/");
-};
-
-const joinPosix = (a: string, b: string) => {
-  if (!a) return b;
-  return `${a.replace(/\/+$/, "")}/${b.replace(/^\/+/, "")}`;
+/**
+ * Returns the asset path of a video from the asset path of the NWB file and the
+ * relative external_file value stored in it. "." and ".." segments are followed
+ * from the folder of the NWB file, and Windows separators are accepted. A leading
+ * "/" is ignored, so such a value is still relative to that folder.
+ */
+export const getExternalVideoAssetPath = (
+  nwbAssetPath: string,
+  externalFile: string,
+) => {
+  const segments = nwbAssetPath.split("/").slice(0, -1);
+  for (const segment of externalFile.replace(/\\/g, "/").split("/")) {
+    if (segment === "" || segment === ".") continue;
+    if (segment !== "..") {
+      segments.push(segment);
+    } else if (segments.pop() === undefined) {
+      throw new Error(
+        `The external_file path "${externalFile}" points outside the dandiset.`,
+      );
+    }
+  }
+  return segments.join("/");
 };
 
 const getNwbAssetPath = async (nwbUrl: string) => {
@@ -133,8 +146,8 @@ const getNwbAssetPath = async (nwbUrl: string) => {
  * If the external_file value is an absolute URL, it is returned directly.
  * If it is a relative path (e.g. "../video.avi"), the function resolves it
  * through the DANDI API: looks up the NWB asset's path within the dandiset,
- * combines it with the relative video path, searches for the video asset,
- * and returns the DANDI download URL.
+ * follows the relative video path from that asset's folder, finds the video
+ * asset at exactly that path, and returns the URL its download redirects to.
  */
 export const resolveExternalVideoFromFile = async (
   nwbUrl: string,
@@ -187,26 +200,25 @@ export const resolveExternalVideoFromFile = async (
   let downloadPromise = resolvedVideoUrlCache.get(cacheKey);
   if (!downloadPromise) {
     downloadPromise = (async () => {
-      const assetPath = await getNwbAssetPath(nwbUrl);
-      const cleanRelativePath = externalFile
-        .replace(/\\/g, "/")
-        .replace(/^[./]+/, "");
-      const fullVideoAssetPath = joinPosix(
-        dirnamePosix(assetPath),
-        cleanRelativePath,
+      const videoAssetPath = getExternalVideoAssetPath(
+        await getNwbAssetPath(nwbUrl),
+        externalFile,
       );
       const searchUrl =
         `${apiBaseUrl}/api/dandisets/${dandisetId}/versions/${dandisetVersion}` +
-        `/assets/?path=${encodeURIComponent(fullVideoAssetPath)}`;
+        `/assets/?path=${encodeURIComponent(videoAssetPath)}`;
       const searchResponse = await fetch(searchUrl, { headers });
       if (!searchResponse.ok) {
         throw new Error("Failed to resolve the external video asset on DANDI.");
       }
       const searchData = await searchResponse.json();
-      const videoAssetId = searchData.results?.[0]?.asset_id;
+      // The `path` filter matches by prefix, so a longer name can come first.
+      const videoAssetId = searchData.results?.find(
+        (asset: { path: string }) => asset.path === videoAssetPath,
+      )?.asset_id;
       if (!videoAssetId) {
         throw new Error(
-          `Could not find the external video asset at ${fullVideoAssetPath}.`,
+          `Could not find the external video asset at ${videoAssetPath}.`,
         );
       }
 
