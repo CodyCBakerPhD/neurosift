@@ -195,10 +195,8 @@ describe("useTimeseriesData", () => {
       { wrapper },
     );
     await flush();
-    expect(creates[0].options).toEqual({
-      chunkSizeSec: 1,
-      minSamplesPerChunk: 1000,
-    });
+    // No fixed chunk length, which would freeze the page for slow series
+    expect(creates[0].options).toEqual({});
     await act(async () => {
       creates[0].d.resolve(makeClient("/a", client));
     });

@@ -19,10 +19,7 @@ export const useTimeseriesClient = (nwbUrl: string, path: string) => {
     let canceled = false;
     const load = async () => {
       try {
-        const client = await ChunkedTimeseriesClient.create(nwbUrl, group, {
-          chunkSizeSec: 1,
-          minSamplesPerChunk: 1000,
-        });
+        const client = await ChunkedTimeseriesClient.create(nwbUrl, group, {});
         if (canceled) return;
         setTimeseriesClient(client);
       } catch (err: any) {

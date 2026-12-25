@@ -204,11 +204,12 @@ const getEstimatedSamplingFrequencyFromTimestamps = (
   timestamps: DatasetDataType,
 ): number => {
   if (timestamps.length < 2) return 1;
-  // Only positive, finite gaps count: repeated or NaN timestamps would
-  // otherwise give an infinite or NaN rate.
+  // The size of each gap counts, so a series stored newest first gets its rate
+  // too. Zero and NaN gaps, from repeated or NaN timestamps, are left out: they
+  // would give an infinite or NaN rate.
   const deltas: number[] = [];
   for (let i = 1; i < timestamps.length; i++) {
-    const d = timestamps[i] - timestamps[i - 1];
+    const d = Math.abs(timestamps[i] - timestamps[i - 1]);
     if (d > 0 && isFinite(d)) deltas.push(d);
   }
   if (deltas.length === 0) return 1;

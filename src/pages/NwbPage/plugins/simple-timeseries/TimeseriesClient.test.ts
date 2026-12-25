@@ -279,16 +279,14 @@ const dataSlices = () =>
     .filter((r) => r.path.endsWith("/data"))
     .map((r) => r.slice!.map((s) => [...s]));
 
-describe("ChunkedTimeseriesClient with a minimum number of samples per chunk", () => {
-  const options = { chunkSizeSec: 1, minSamplesPerChunk: 1000 };
-
+describe("ChunkedTimeseriesClient with the default chunk length", () => {
   it("loads the first window of a very slow series in a few requests", async () => {
     // One sample every 5 minutes: at 1 s per chunk this window has 450,000
     setupTimestamps(times(3637, 0, 300));
     const client = await ChunkedTimeseriesClient.create(
       "u",
       group("/acq/t"),
-      options,
+      {},
     );
     expect(client.chunkSizeSec).toBe(300000);
     const { timestamps, data } = await client.getDataForTimeRange(
@@ -308,7 +306,7 @@ describe("ChunkedTimeseriesClient with a minimum number of samples per chunk", (
     const client = await ChunkedTimeseriesClient.create(
       "u",
       group("/acq/ts"),
-      options,
+      {},
     );
     // 1000 samples take 3333.3 s
     expect(client.chunkSizeSec).toBe(3334);
@@ -320,7 +318,7 @@ describe("ChunkedTimeseriesClient with a minimum number of samples per chunk", (
     const client = await ChunkedTimeseriesClient.create(
       "u",
       group("/acq/ts"),
-      options,
+      {},
     );
     expect(client.chunkSizeSec).toBe(1);
   });
@@ -330,14 +328,14 @@ describe("ChunkedTimeseriesClient with a minimum number of samples per chunk", (
     const client = await ChunkedTimeseriesClient.create(
       "u",
       group("/acq/t"),
-      options,
+      {},
     );
     expect(client.samplingFrequency).not.toBe(1000);
     expect(client.samplingFrequency).toBeCloseTo(1000, 3);
     expect(client.chunkSizeSec).toBe(1);
   });
 
-  it("keeps the given chunk length when no minimum is given", async () => {
+  it("keeps a given chunk length", async () => {
     setupTimestamps(times(10, 0, 300));
     const client = await ChunkedTimeseriesClient.create("u", group("/acq/t"), {
       chunkSizeSec: 7,
@@ -353,11 +351,7 @@ describe("ChunkedTimeseriesClient with timestamps out of order", () => {
   });
   afterEach(() => warn.mockRestore());
 
-  const create = () =>
-    ChunkedTimeseriesClient.create("u", group("/acq/t"), {
-      chunkSizeSec: 1,
-      minSamplesPerChunk: 1000,
-    });
+  const create = () => ChunkedTimeseriesClient.create("u", group("/acq/t"), {});
 
   // The timestamps of /acquisition/GlucoseLevel in asset
   // ae818a60-a1ee-4189-86cf-1e88b3ffd2df of dandiset 000233: recordings stored
@@ -462,8 +456,11 @@ describe("ChunkedTimeseriesClient with timestamps out of order", () => {
     const all = await client.getDataForTimeRange(0, 7, 0, 1);
     expect(all.timestamps).toEqual([1, 2, 4, 5, 5, 5, 5, 6]);
     expect(all.data).toEqual([[5, 6, 0, 1, 2, 3, 7, 4]]);
-    // A range that starts at the repeated time holds all of them
-    const part = await client.getDataForTimeRange(5, 6, 0, 1);
+    // A chunk that starts at the repeated time holds all of them
+    const chunked = await ChunkedTimeseriesClient.create("u", group("/acq/t"), {
+      chunkSizeSec: 5,
+    });
+    const part = await chunked.getDataForTimeRange(5, 6, 0, 1);
     expect(part.data).toEqual([[1, 2, 3, 7]]);
   });
 
@@ -477,11 +474,28 @@ describe("ChunkedTimeseriesClient with timestamps out of order", () => {
     expect(data).toEqual([[4, 5, 1, 2]]);
   });
 
+  it("sorts a series stored newest first and keeps its sampling rate", async () => {
+    setupTimestamps(times(3637, 0, 300).reverse());
+    const client = await create();
+    expect(client.startTime).toBe(0);
+    expect(client.endTime).toBe(3636 * 300);
+    expect(client.samplingFrequency).toBe(1 / 300);
+    const { timestamps, data } = await client.getDataForTimeRange(
+      0,
+      1500 / client.samplingFrequency,
+      0,
+      1,
+    );
+    expect(timestamps).toEqual(times(1500, 0, 300));
+    expect(data[0]).toEqual(times(1500, 3636, -1));
+  });
+
   it("sorts a series of two samples", async () => {
     setupTimestamps([3, 1]);
     const client = await create();
     expect(client.startTime).toBe(1);
     expect(client.endTime).toBe(3);
+    expect(client.samplingFrequency).toBe(0.5);
     const { timestamps, data } = await client.getDataForTimeRange(1, 4, 0, 1);
     expect(timestamps).toEqual([1, 3]);
     expect(data).toEqual([[1, 0]]);

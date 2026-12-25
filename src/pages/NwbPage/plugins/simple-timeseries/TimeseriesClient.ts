@@ -242,9 +242,10 @@ class TimeseriesClient {
   ) {
     if (tStart > tEnd) throw new Error("tStart must be <= tEnd");
     // getDataIndexForTime returns the index of the sample nearest to the
-    // requested time, which may lie on either side of it. Load one sample
-    // past the nearest-to-tEnd index (it may itself be before tEnd) and then
-    // keep exactly the samples whose timestamps fall in [tStart, tEnd).
+    // requested time, which may lie on either side of it (for a sorted series,
+    // the first one at or after it). Load one sample past the nearest-to-tEnd
+    // index (it may itself be before tEnd) and then keep exactly the samples
+    // whose timestamps fall in [tStart, tEnd).
     const iStart = await this.timestampsClient.getDataIndexForTime(tStart);
     const iEnd = await this.timestampsClient.getDataIndexForTime(tEnd);
     if (iStart > iEnd) {
@@ -316,35 +317,18 @@ export class ChunkedTimeseriesClient {
     group: Hdf5Group,
     {
       chunkSizeSec,
-      minSamplesPerChunk,
       chunkSizeNumChannels,
-    }: {
-      chunkSizeSec?: number;
-      // Lengthen the chunks of a slowly sampled series, to whole seconds, so
-      // that each one holds about this many samples
-      minSamplesPerChunk?: number;
-      chunkSizeNumChannels?: number;
-    },
+    }: { chunkSizeSec?: number; chunkSizeNumChannels?: number },
   ): Promise<ChunkedTimeseriesClient> {
     const client = await TimeseriesClient.create(nwbUrl, group);
     if (chunkSizeSec === undefined) {
-      const estSamplingFreq = client.samplingFrequency;
-      if (estSamplingFreq === 0) {
-        throw new Error("Unable to determine sampling frequency");
-      }
-      const numChannels = client.numChannels;
-      const chunkSizeMsec = Math.ceil(
-        // warning: if this is too large, I've notice some problems with the ChunkedTimeseriesClient
-        (1000 * 1e5) / estSamplingFreq / numChannels,
-      );
-      chunkSizeSec = chunkSizeMsec / 1000;
-    }
-    if (minSamplesPerChunk !== undefined) {
-      // A rate estimated from timestamps can be slightly too low; the 0.01 s
-      // keeps that from adding a whole second.
+      // Whole seconds that hold about 1000 samples, so that a slowly sampled
+      // series does not need a very large number of chunks. A rate estimated
+      // from timestamps can be slightly too low; the 0.01 s keeps that from
+      // adding a whole second.
       chunkSizeSec = Math.max(
-        chunkSizeSec,
-        Math.ceil(minSamplesPerChunk / client.samplingFrequency - 0.01),
+        1,
+        Math.ceil(1000 / client.samplingFrequency - 0.01),
       );
     }
     if (chunkSizeNumChannels === undefined) {
